@@ -44,8 +44,9 @@ const TUNING = {
   lightning: { enabled: true, minGap: 15, maxGap: 40, firstScale: 0.3, duration: 0.45, ambientMul: 3.0, color: [0.55, 0.62, 0.85], thunderMin: 0.5, thunderMax: 4.0 },
   flicker: { speed: 9, dropMin: 0.1, dropMax: 0.8, gapMin: 2.5, gapMax: 9 },
   shadow: { alpha: 0.85 },
+  moon: { dir: [0.35, -0.8, 0.45], color: [0.13, 0.15, 0.22] },
   door: { swing: 2.5, hold: 0.7, fadeIn: 0.25, fadeOut: 0.35, hesitateChance: 1 / 12, hesitateTime: 1.1, skipAfter: 1.0, stepGap: 0.42, ajarDeg: 24 },
-  interact: { range: 2.0, itemRadius: 0.28, spin: 0.8 },
+  interact: { range: 2.0, itemRadius: 0.3, itemAssist: 0.32, spin: 0.8 },
   weapons: {
     knife: { dmg: 8, interval: 0.5, range: 1.3, draw: 0.25, hitAt: 0.22 },
     revolver: { dmg: 24, cap: 6, interval: 0.6, range: 40, kick: 3.5, draw: 0.4, reloadStart: 0.35, reloadRound: 0.42, spread: { stand: 1.5, walk: 4, sprint: 8, ads: 0.3 } },
@@ -91,7 +92,7 @@ const TUNING = {
     walk: 2.2, sprint: 4.0, crouchSpeed: 1.1, backMul: 0.7, accelTime: 0.12, airControl: 0.3,
     staminaMax: 6, staminaRefill: 4, staminaRecover: 0.3, jumpHeight: 0.45, gravity: 12, jumpNoise: 5,
     eyeStand: 1.65, eyeCrouch: 1.0, heightStand: 1.75, heightCrouch: 1.15, radius: 0.3, stepUp: 0.3, stepDown: 0.35,
-    stairStep: 0.2, crouchLerp: 10, strideLen: 0.75, bobY: 0.035, bobX: 0.02, landDip: 0.08, pitchMax: 85, lampRaiseTime: 0.45,
+    stairStep: 0.2, hopClear: 0.42, crouchLerp: 10, strideLen: 0.75, bobY: 0.035, bobX: 0.02, landDip: 0.08, pitchMax: 85, lampRaiseTime: 0.45,
   },
   viewmodel: { fov: 55, gunPos: [0.12, -0.115, -0.3], gunAds: [0.0, -0.058, -0.26], shotgunPos: [0.11, -0.12, -0.22], shotgunAds: [0.0, -0.035, -0.16], knifePos: [0.14, -0.12, -0.28], gunYaw: 3, swayGain: 0.5, swayMax: 0.05, swayReturn: 8, bobX: 0.012, bobY: 0.012, landDip: 0.03, lampPos: [-0.21, 0.07, -0.5], lampDown: [-0.2, -0.5, -0.3] },
   lamp: { radius: 5, color: [1.0, 0.72, 0.38], flickerBase: 0.72, oilPerFlask: 360, oilMax: 720, startOil: 240, dimLast: 30 },
@@ -279,10 +280,10 @@ const DEFAULT_BINDINGS = {
   fire: ['Mouse0', 'Pad7'], aim: ['Mouse2', 'Pad6'], reload: ['KeyR', 'Pad2'], interact: ['KeyE', 'Pad2'],
   lamp: ['KeyF', 'Pad12'], slot1: ['Digit1'], slot2: ['Digit2'], slot3: ['Digit3'], slot4: ['Digit4'],
   slotPrev: ['Pad14'], slotNext: ['Pad15'],
-  inventory: ['Tab', 'KeyI', 'Pad3'], map: ['KeyM', 'Pad8'], pause: ['Escape', 'Pad9'],
+  inventory: ['Tab', 'KeyI', 'Pad3'], map: ['KeyM', 'Pad8'], pause: ['Escape', 'KeyP', 'Pad9'],
   // menu actions
   up: ['ArrowUp', 'KeyW', 'Pad12'], down: ['ArrowDown', 'KeyS', 'Pad13'], uleft: ['ArrowLeft', 'KeyA', 'Pad14'], uright: ['ArrowRight', 'KeyD', 'Pad15'],
-  ok: ['Enter', 'KeyE', 'Space', 'Pad0'], cancel: ['Escape', 'Backspace', 'Pad1'],
+  ok: ['Enter', 'KeyE', 'Space', 'Pad0'], cancel: ['Escape', 'Backspace', 'KeyQ', 'Pad1'],
 };
 const Input = (() => {
   const down = new Set();          // currently held codes
@@ -301,6 +302,8 @@ const Input = (() => {
     addEventListener('keydown', e => {
       if (['Tab', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Backspace'].includes(e.code) || e.ctrlKey) e.preventDefault();
       if (!e.repeat) { down.add(e.code); press(e.code); }
+      // keys are a user gesture: re-capture the mouse as soon as the game wants it again (Esc can never re-lock)
+      if (!locked && e.code !== 'Escape' && typeof Stack !== 'undefined' && Stack.top && Stack.top.wantsLock) requestLock();
     });
     addEventListener('keyup', e => { down.delete(e.code); });
     addEventListener('blur', () => { down.clear(); });
@@ -591,7 +594,7 @@ void main(){
   function freeTex(t) { if (t) gl.deleteTexture(t); }
 
   // ---- frame API ----
-  function beginFrame() { stats.draws = 0; stats.tris = 0; post.chroma = 0; }
+  function beginFrame() { stats.draws = 0; stats.tris = 0; resetPost(); }
   function beginScene(clear = frame.fogColor) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFbo.fb); gl.viewport(0, 0, W, H);
     gl.clearColor(clear[0], clear[1], clear[2], 1); gl.clearDepth(1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -1223,6 +1226,16 @@ Tex.def('curtain', 32, 64, (c, w, h) => { for (let x = 0; x < w; x++) { const v 
 Tex.def('puddle', 32, 32, (c, w, h) => { c.clearRect(0, 0, w, h); Tex.pixels(c, w, h, (x, y) => { const d = Math.hypot(x - w / 2, y - h / 2) / (w / 2), n = fbm(x / w * 3, y / h * 3, 3, 1501, 3); return d < 0.6 + n * 0.4 ? [40 + n * 40, 48 + n * 40, 56 + n * 50, 255] : [0, 0, 0, 0]; }); }, { clamp: true });
 Tex.def('crow', 16, 16, (c, w, h) => { c.clearRect(0, 0, w, h); c.fillStyle = '#0c0c10'; c.beginPath(); c.ellipse(8, 9, 4, 3, 0, 0, TAU); c.fill(); c.beginPath(); c.arc(11, 6, 2.2, 0, TAU); c.fill(); c.fillRect(13, 6, 2, 1); c.fillRect(6, 11, 1, 4); c.fillRect(9, 11, 1, 4); }, { quant: false, clamp: true });
 Tex.def('fly', 4, 4, (c, w, h) => { c.clearRect(0, 0, w, h); c.fillStyle = '#080808'; c.fillRect(1, 1, 2, 2); }, { quant: false, clamp: true });
+Tex.def('crate', 32, 32, (c, w, h) => {
+  Tex.pixels(c, w, h, (x, y) => { const g = fbm(x / w * 1.5, y / h * 10, 3, 1601, 1); const v = 0.6 + g * 0.5; return [130 * v, 96 * v, 58 * v]; });
+  c.fillStyle = 'rgba(40,24,10,0.9)'; for (let y = 0; y < h; y += 8) c.fillRect(0, y, w, 1);
+  c.fillStyle = rgb(90, 62, 34); c.fillRect(0, 0, w, 3); c.fillRect(0, h - 3, w, 3); c.fillRect(0, 0, 3, h); c.fillRect(w - 3, 0, 3, h);
+  c.save(); c.translate(w / 2, h / 2); c.rotate(Math.PI / 4); c.fillRect(-w * 0.7, -1.5, w * 1.4, 3); c.restore();
+  c.fillStyle = rgb(30, 30, 30); for (const [x, y] of [[1, 1], [w - 2, 1], [1, h - 2], [w - 2, h - 2]]) c.fillRect(x, y, 1, 1);
+});
+Tex.def('velvet', 32, 32, (c, w, h) => { c.fillStyle = rgb(92, 26, 30); c.fillRect(0, 0, w, h); TexP.noise(c, w, h, [36, 14, 14], 8, 3, 1611); c.fillStyle = 'rgba(30,6,8,0.5)'; for (let i = 4; i < w; i += 8) for (let j = 4; j < h; j += 8) c.fillRect(i, j, 2, 2); TexP.stains(c, w, h, [50, 30, 20], 0.62, 0.5, 4, 1612); });
+Tex.def('firebrick', 32, 32, (c, w, h, rnd) => { c.fillStyle = rgb(30, 22, 18); c.fillRect(0, 0, w, h); for (let r = 0; r < 4; r++) for (let k = -1; k < 3; k++) { const x = k * 16 + (r % 2) * 8, t = rnd(); c.fillStyle = rgb(70 + t * 30, 30 + t * 12, 20 + t * 8); c.fillRect(x + 1, r * 8 + 1, 14, 6); } TexP.stains(c, w, h, [10, 8, 6], 0.45, 0.85, 4, 1621); });
+Tex.def('ash', 16, 16, (c, w, h) => { Tex.pixels(c, w, h, (x, y) => { const n = hash2(x, y, 9); return n > 0.93 ? [200, 90, 30] : [50 + n * 30, 46 + n * 28, 44 + n * 26]; }); });
 
 // ===== SECTION: GEN_MESH =====
 // Vertex layout: pos3 nrm3 uv2 col3 (11 floats)
@@ -1418,6 +1431,7 @@ const ItemMesh = (() => {
     key: () => { const a = new MB(); withT(a, m4.mul(m4.translate(-0.04, 0.02, 0), m4.rotZ(PI / 2)), q => Prim.cyl(q, 6, 0.006, 0.006, 0.09)); withT(a, m4.mul(m4.translate(-0.06, 0.02, 0), m4.rotX(PI / 2)), q => Prim.cyl(q, 8, 0.022, 0.022, 0.006)); a.box(0.035, 0.0, 0, 0.012, 0.02, 0.006); a.box(0.02, 0.0, 0, 0.008, 0.015, 0.006); return { iron: a }; },
     crest: () => { const a = new MB(); withT(a, m4.rotX(PI / 2), q => Prim.cyl(q, 10, 0.07, 0.07, 0.015)); return { crest: a }; },
     revolver: () => VM.defs.revolver(),
+    knife: () => VM.defs.knife(),
     lamp: () => VM.defs.lamp(),
     shotgun: () => { const a = new MB(), b = new MB(); withT(a, m4.mul(m4.translate(0, 0.03, -0.15), m4.rotX(-PI / 2)), q => Prim.cyl(q, 6, 0.012, 0.012, 0.6)); withT(a, m4.mul(m4.translate(0, 0.005, -0.15), m4.rotX(-PI / 2)), q => Prim.cyl(q, 6, 0.012, 0.012, 0.5)); a.box(0, -0.01, 0.05, 0.035, 0.06, 0.2); b.box(0, -0.03, -0.35, 0.04, 0.04, 0.16); withT(b, m4.mul(m4.translate(0, -0.02, 0.15), m4.rotX(0.25)), q => q.box(0, -0.04, 0.12, 0.04, 0.09, 0.3)); return { gunmetal: a, grip_wood: b }; },
     flaregun: () => { const a = new MB(); withT(a, m4.mul(m4.translate(0, 0.05, -0.02), m4.rotX(-PI / 2)), q => Prim.cyl(q, 8, 0.02, 0.02, 0.16)); withT(a, m4.rotX(0.3), q => q.box(0, -0.08, 0.02, 0.03, 0.1, 0.04)); a.box(0, 0.03, 0.03, 0.03, 0.04, 0.06); return { brass: a }; },
@@ -1469,15 +1483,19 @@ function gable(mb, x, y, z, w, d, h, rotY = 0) {
 function buildHouse() {
   const walls = new MB(), roof = new MB(), stone = new MB(), warm = new MB(), dark = new MB();
   walls.box(0, 0, 0, 14, 8, 10, { uvScale: 2 }); walls.box(-11, 0, 1, 8, 5.5, 8, { uvScale: 2 }); walls.box(11, 0, 1, 8, 5.5, 8, { uvScale: 2 });
-  walls.box(0, 0, 5.8, 4, 3.2, 1.6, { uvScale: 2 }); // porch
-  gable(roof, 0, 8, 0, 15, 11, 4.5, PI / 2); gable(roof, -11, 5.5, 1, 9, 9, 3.2); gable(roof, 11, 5.5, 1, 9, 9, 3.2); gable(roof, 0, 3.2, 5.8, 4.6, 2, 1.4, PI / 2);
+  // porch: posts, a pitched roof, steps and a lantern around the double front door
+  const wood = new MB(); for (const px of [-1.9, 1.9]) wood.box(px, 0.3, 6.7, 0.18, 2.9, 0.18); wood.box(0, 3.2, 6.0, 4.4, 0.15, 2.0, { uvScale: 1 });
+  for (const px of [-1.9, 1.9]) wood.box(px, 0.3, 6.7, 0.24, 0.1, 0.24); wood.box(-1.3, 0, 5.1, 0.12, 2.75, 0.2); wood.box(1.3, 0, 5.1, 0.12, 2.75, 0.2); wood.box(0, 2.7, 5.1, 2.72, 0.14, 0.2);
+  gable(roof, 0, 8, 0, 15, 11, 4.5, PI / 2); gable(roof, -11, 5.5, 1, 9, 9, 3.2); gable(roof, 11, 5.5, 1, 9, 9, 3.2); gable(roof, 0, 3.35, 6.0, 4.8, 2.2, 1.3, PI / 2);
   stone.box(-4, 8, -2, 1.2, 5, 1.2, { uvScale: 1 }); stone.box(5, 8, 2, 1.2, 4.5, 1.2, { uvScale: 1 }); stone.box(0, -0.3, 0, 30, 0.35, 11, { uvScale: 1 });
+  stone.box(0, -0.2, 6.0, 4.2, 0.36, 2.0, { uvScale: 1 }); stone.box(0, -0.2, 7.25, 2.6, 0.28, 0.5, { uvScale: 1 }); stone.box(0, -0.2, 7.7, 2.6, 0.22, 0.4, { uvScale: 1 });
   const win = (mb, x, y, z, ry) => withT(mb, m4.trs(x, y, z, ry), q => q.quad([-0.6, -1, 0], [0.6, -1, 0], [0.6, 1, 0], [-0.6, 1, 0]));
   const lit = new Set(['2,1', '-4,5', '13,1']);
   for (const fx of [-5, -2.5, 2.5, 5]) for (const fy of [2, 5.5]) win(lit.has(fx + ',' + (fy > 3 ? 5 : 1)) ? warm : dark, fx, fy, 5.02, 0);
   for (const fx of [-13, -9, 9, 13]) win(lit.has(fx + ',1') ? warm : dark, fx, 2.2, 5.02, 0);
   for (const fz of [-2, 2]) { win(dark, -15.02, 2.2, fz, -PI / 2); win(dark, 15.02, 2.2, fz, PI / 2); }
-  return [{ tex: 'siding', mesh: walls.upload() }, { tex: 'roof', mesh: roof.upload() }, { tex: 'stone_cellar', mesh: stone.upload() }, { tex: 'window_warm', mesh: warm.upload(), emit: true }, { tex: 'window_dark', mesh: dark.upload() }];
+  const lantern = new MB(); lantern.box(1.75, 2.0, 5.15, 0.18, 0.28, 0.18);
+  return [{ tex: 'wood_dark', mesh: wood.upload() }, { tex: 'window_warm', mesh: lantern.upload(), emit: true }, { tex: 'siding', mesh: walls.upload() }, { tex: 'roof', mesh: roof.upload() }, { tex: 'stone_cellar', mesh: stone.upload() }, { tex: 'window_warm', mesh: warm.upload(), emit: true }, { tex: 'window_dark', mesh: dark.upload() }];
 }
 // crossed-billboard tree
 Meshes.def('tree', () => { const m = new MB(); m.quad([-3, 0, 0], [3, 0, 0], [3, 6, 0], [-3, 6, 0]); m.quad([0, 0, -3], [0, 0, 3], [0, 6, 3], [0, 6, -3]); return m; });
@@ -2059,7 +2077,7 @@ Object.assign(SOUNDS, {
 const TEXT = {
   ui: {
     loading: 'NOW LOADING',
-    clickToFocus: 'CLICK TO CAPTURE MOUSE',
+    clickToFocus: 'CLICK OR PRESS A KEY TO LOOK',
     fxTitle: 'PS1 EFFECTS (F6)',
     fxNames: { jitter: 'VERTEX JITTER', heavyJitter: 'JITTER 160x120', affine: 'AFFINE TEXTURES', dither: '15-BIT + DITHER', gouraud: 'GOURAUD LIGHTING', fog: 'VERTEX FOG', crt: 'CRT', uvRound: 'UV ROUNDING' },
     on: 'ON', off: 'OFF',
@@ -2072,7 +2090,7 @@ const TEXT = {
   doors: {
     jammed: 'The door is jammed shut. The frame has swollen in the rain.',
     locked: "It's locked.",
-    bolted: 'It is bolted from the other side.', bossLock: "No time for doors. It's right on me.",
+    bolted: 'It is bolted from the other side.', chained: 'A heavy chain and padlock hold the gate shut. Rusted solid.', bossLock: "No time for doors. It's right on me.",
     unbolt: 'You slide back the bolt.',
     wontOpen: "It won't open.",
     unlockWith: (n) => `You use the ${n}. The lock turns.`,
@@ -2096,7 +2114,7 @@ const TEXT = {
     overload: { need: 'The steam main from the boiler runs through here. A pressure valve, rusted half shut.', solve: 'You wrench the valve wide open. The pipes begin to scream.', done: 'The pipes are screaming.' },
     fuel_drum: { need: 'A drum of fuel oil. It reeks.', solve: 'You top up the sprayer tank.' },
   },
-  map: { floors: { exterior: 'GROUNDS', ground: 'GROUND FLOOR', upper: 'UPPER FLOOR', basement: 'BASEMENT', lab: 'LABORATORY' }, legend: 'LOCKS', crests: '4 crests', hint: '<> FLOOR  M CLOSE',
+  map: { floors: { exterior: 'GROUNDS', ground: 'GROUND FLOOR', upper: 'UPPER FLOOR', basement: 'BASEMENT', lab: 'LABORATORY' }, legend: 'LOCKS', crests: '4 crests', hint: '<> FLOOR  M/Q CLOSE',
     flagLock: { power: 'power', flooded: 'drown the roots', labcode: 'keypad code', phase3: 'roots', escape: 'roots', '!arrived': '' } },
   inv: {
     used: (n) => `Used the ${n}.`, equipped: (n) => `Equipped the ${n}.`, loaded: 'Loaded.', cantUse: "There's nothing to use it on here.",
@@ -2106,16 +2124,16 @@ const TEXT = {
     cond: { fine: 'FINE', caution: 'CAUTION', cautionLow: 'CAUTION', danger: 'DANGER' },
     equippedLbl: 'EQUIPPED', lampLbl: 'LAMP OIL', oilLbl: (m) => `ABOUT ${m} MIN`, infLbl: 'INFECTION', infNone: 'NONE', infLow: 'PRESENT', infHigh: 'SPREADING',
     cmd: { use: 'USE', equip: 'EQUIP', examine: 'EXAMINE', combine: 'COMBINE', discard: 'DISCARD' },
-    hint: 'ARROWS  E:SELECT  M:FILES  TAB:CLOSE', filesTitle: 'FILES', noFiles: 'NO FILES YET', filesHint: 'E:READ  M:ITEMS  TAB:CLOSE',
+    hint: 'ARROWS  E:SELECT  M:FILES  TAB/Q:CLOSE', filesTitle: 'FILES', noFiles: 'NO FILES YET', filesHint: 'E:READ  M:ITEMS  TAB/Q:CLOSE',
   },
   puzzles: {
-    clockTitle: 'GRANDFATHER CLOCK', clockHint: 'UP/DN HOUR  <> MINUTES  E SET  ESC LEAVE', clockWrong: 'The hands slip back. Not that time.',
-    weightsTitle: 'GUN CABINET', weightsHint: '<> CHOOSE  E PLACE/REMOVE  ESC LEAVE', plateNote: (t) => `A brass plate reads: "EXACTLY ${t} LB."`, plate: 'PLATE',
-    pianoTitle: 'PARLOUR PIANO', pianoHint: '<> KEY  E PLAY  ESC LEAVE',
-    valvesTitle: 'PUMP VALVES', valvesHint: '<> VALVE  UP/DN SET  E ENGAGE  ESC LEAVE', valveName: ['MAIN', 'BYPASS', 'BOOSTER'], valvesHigh: 'The needle slams past the red line. Too much.', valvesLow: 'The pump coughs. Not enough pressure.',
-    serumTitle: 'REAGENT STATION', serumHint: '<> VIAL  UP/DN DROPS  E MIX  ESC LEAVE', serumNames: ['AMBER', 'BLUE', 'RED'], serumWrong: 'The mixture clouds and curdles. You pour it away.',
-    breakerTitle: 'BREAKER PANEL', breakerHint: '<> BREAKER  E THROW  ESC LEAVE', breakerNames: ['HOUSE', 'PUMP', 'BOILER', 'LAB', 'MAIN'], breakerTrip: 'Sparks. Everything trips back off.',
-    keypadTitle: 'KEYPAD', keypadHint: 'ARROWS  E PRESS  ESC LEAVE',
+    clockTitle: 'GRANDFATHER CLOCK', clockHint: 'UP/DN HOUR  <> MINUTES  E SET  Q LEAVE', clockWrong: 'The hands slip back. Not that time.',
+    weightsTitle: 'GUN CABINET', weightsHint: '<> CHOOSE  E PLACE/REMOVE  Q LEAVE', plateNote: (t) => `A brass plate reads: "EXACTLY ${t} LB."`, plate: 'PLATE',
+    pianoTitle: 'PARLOUR PIANO', pianoHint: '<> KEY  E PLAY  Q LEAVE',
+    valvesTitle: 'PUMP VALVES', valvesHint: '<> VALVE  UP/DN SET  E ENGAGE  Q LEAVE', valveName: ['MAIN', 'BYPASS', 'BOOSTER'], valvesHigh: 'The needle slams past the red line. Too much.', valvesLow: 'The pump coughs. Not enough pressure.',
+    serumTitle: 'REAGENT STATION', serumHint: '<> VIAL  UP/DN DROPS  E MIX  Q LEAVE', serumNames: ['AMBER', 'BLUE', 'RED'], serumWrong: 'The mixture clouds and curdles. You pour it away.',
+    breakerTitle: 'BREAKER PANEL', breakerHint: '<> BREAKER  E THROW  Q LEAVE', breakerNames: ['HOUSE', 'PUMP', 'BOILER', 'LAB', 'MAIN'], breakerTrip: 'Sparks. Everything trips back off.',
+    keypadTitle: 'KEYPAD', keypadHint: 'ARROWS  E PRESS  Q LEAVE',
   },
   items: {
     lighter: "The caretaker's brass lighter. Engraved on the base: 'For E. - on the 16th of October, the night she woke.'",
@@ -2164,7 +2182,7 @@ const TEXT = {
     boxTitle: 'ITEM BOX', carried: 'CARRIED', stored: 'IN THE BOX', boxEmpty: '(empty)', boxHint: '<> SWITCH  E MOVE  TAB CLOSE',
   },
   diff: { title: 'DIFFICULTY', easy: 'EASY', normal: 'NORMAL', hard: 'HARD', easyDesc: 'Gentler damage, more ammo, unlimited saves.', normalDesc: 'As intended. About 14 ink ribbons.', hardDesc: 'They hit harder and take more. 7 ink ribbons.' },
-  pause: { title: 'PAUSED', resume: 'RESUME', options: 'OPTIONS', quit: 'QUIT TO TITLE', quitQ: 'Quit to the title? Unsaved progress is lost.', hint: 'ESC/ENTER' },
+  pause: { title: 'PAUSED', resume: 'RESUME', options: 'OPTIONS', quit: 'QUIT TO TITLE', quitQ: 'Quit to the title? Unsaved progress is lost.', hint: 'P / ESC RESUME   E SELECT' },
   options: {
     title: 'OPTIONS', hint: 'UP/DN SELECT  <> CHANGE  ESC BACK', controlsTitle: 'CONTROLS', pressKey: 'PRESS A KEY...', controlsHint: 'E REBIND  SHIFT+< RESET  ESC BACK',
     names: { sens: 'MOUSE SENSITIVITY', invertY: 'INVERT Y', fov: 'FIELD OF VIEW', headBob: 'HEAD BOB', gore: 'GORE', crouchHold: 'CROUCH: HOLD', volSfx: 'SFX VOLUME', volAmb: 'AMBIENCE VOLUME', volMusic: 'MUSIC VOLUME', volUi: 'UI VOLUME', crt: 'CRT EFFECT', ditherStrength: 'DITHER STRENGTH', jitterLevel: 'VERTEX JITTER', fps: 'FRAME RATE', doorSkip: 'DOOR SKIP', audioCrush: 'SPU CRUSH', aimAssist: 'PAD AIM SLOWDOWN', subSize: 'SUBTITLES', gamma: 'BRIGHTNESS', controls: 'REMAP CONTROLS' },
@@ -2257,6 +2275,7 @@ const ITEMS = {
   bell: { name: 'Hand Bell', kind: 'defense', uses: 3, mesh: 'bell', desc: 'A brass servant bell. The sound makes them flinch.' },
   ribbon: { name: 'Ink Ribbon', kind: 'tool', stack: 12, mesh: 'ribbon', desc: 'A typewriter ribbon. Enough ink for one record.' },
   lamp: { name: 'Kerosene Lamp', kind: 'key', offhand: true, mesh: 'lamp', desc: 'An old kerosene lamp. Raise it with F.' },
+  knife: { name: 'Pocket Knife', kind: 'weapon', mesh: 'knife', desc: 'A folding pocket knife. It never runs out.' },
   revolver: { name: '.38 Revolver', kind: 'weapon', mesh: 'revolver', desc: 'Service revolver. Six rounds.' },
   shotgun: { name: 'Pump Shotgun', kind: 'weapon', mesh: 'shotgun', desc: 'A pump shotgun from the study cabinet.' },
   flaregun: { name: 'Flare Gun', kind: 'weapon', mesh: 'flaregun', desc: 'A brass flare pistol. Fire burns them.' },
@@ -2338,32 +2357,34 @@ const HOUSE_CACHE = { meshes: null };
 function drawHouseModel(room) { const H = room.def.house; if (!H) return; if (!HOUSE_CACHE.meshes) HOUSE_CACHE.meshes = buildHouse(); const m = m4.trs(H.at[0], H.at[1] || 0, H.at[2], deg(H.rot || 0)); for (const h of HOUSE_CACHE.meshes) R.draw(h.mesh, m, Tex.get(h.tex), h.emit ? { unlit: true, tint: G.flags.ended ? [2, 0.9, 0.4, 1] : G.phase >= 2 ? [1.3, 1.2, 1, 1] : [1.1, 1.0, 0.9, 1] } : undefined); }
 ROOMS.front_gate = {
   name: 'Front Gate', area: 'exterior', floorMat: 'grass', size: [18, 7, 14], outdoor: true, map: { floor: 'exterior', x: 0, z: 13 },
-  fog: { color: [6, 8, 14], near: 6, far: 22 }, grade: { tint: [0.85, 0.92, 1.05], gamma: 1, lift: [0, 0, 0.01] }, ambient: [0.08, 0.09, 0.13],
+  fog: { color: [10, 13, 22], near: 7, far: 26 }, grade: { tint: [0.85, 0.92, 1.05], gamma: 1, lift: [0, 0, 0.01] }, ambient: [0.11, 0.12, 0.17],
   ambience: ['rain_outside', 'wind'], reverb: 'outdoor', spawn: [0, 0, 5.5], spawnYaw: 0,
-  lights: [{ pos: [0, 3.2, -5.2], color: [0.7, 0.55, 0.35], radius: 6 }],
+  lights: [{ pos: [1.75, 2.2, -6.5], color: [0.95, 0.7, 0.4], radius: 7 }],
   doors: [
     { id: 'front_door', to: 'foyer', at: [0, 0, -7], style: 'double', lock: { flag: '!arrived', msg: 'front_jammed_out' } },
-    { id: 'gate_court', to: 'courtyard', at: [-9, 0, -3], style: 'gate' },
+    { id: 'gate_court', to: 'courtyard', at: [-9, 0, -3], style: 'gate', lock: { flag: 'never', msg: 'chained' } },
   ],
   items: [{ id: 'gate_ribbon', item: 'ribbon', at: [6.5, 0.05, 4], hidden: 'low' }, { id: 'dispatch_memo', file: 'dispatch_memo', at: [3.8, 0.75, 5.5] }],
   examine: [{ text: 'cruiser', at: [5, 0.8, 5.5], r: 1.2 }, { text: 'gate_road', at: [0, 1, 6.8], r: 1.5 }],
   enemies: { phase2: [{ type: 'mourner', at: [-5, 0, -2], yaw: 90 }, { type: 'mourner', at: [-6, 0, 1], yaw: 90 }] },
-  house: { at: [0, 0, -12.6], rot: 0 }, cold: true,
+  house: { at: [0, 0, -12.08], rot: 0 }, cold: true,
   build(b) {
     b.floor('grass', { uv: 2 }); b.floorRect(-1.5, -7, 1.5, 7, 'flagstone', { uv: 1.5 });
     b.walls({ tex: 'hedge', dado: 0, uv: 2, noGeo: ['N'] });
-    b.box(5, 5.5, 2, 4.4, 1.4, 'gunmetal', { uvScale: 1 }); // the dead cruiser
+    b.rb.floors.push({ x0: -2.1, z0: -7.08, x1: 2.1, z1: -5.08, y: 0.16 }, { x0: -1.3, z0: -5.08, x1: 1.3, z1: -4.58, y: 0.08 });
+    for (const px of [-1.9, 1.9]) b.solid(px - 0.12, -5.5, px + 0.12, -5.26, 0, 3);
+    b.prop('cruiser', 5, 5.5, 0); // the dead cruiser
     for (const x of [-7, 7]) b.prop('tree', x, 3);
-    b.deco(0, 6.9, 18, 0.2, 2.2, 'iron', { uvScale: 0.5 }); // the iron gate behind you
+    PROPS.irongate(b, 0, 6.85, 17.6); // the iron gate behind you
   },
 };
 ROOMS.courtyard = {
   name: 'Courtyard', area: 'exterior', floorMat: 'stone', size: [14, 7, 12], outdoor: true, map: { floor: 'exterior', x: -18, z: 11.5 },
-  fog: { color: [6, 8, 14], near: 5, far: 20 }, grade: { tint: [0.85, 0.92, 1.05], gamma: 1, lift: [0, 0, 0.01] }, ambient: [0.08, 0.09, 0.13],
+  fog: { color: [10, 13, 22], near: 6, far: 24 }, grade: { tint: [0.85, 0.92, 1.05], gamma: 1, lift: [0, 0, 0.01] }, ambient: [0.11, 0.12, 0.17],
   ambience: ['rain_outside', 'wind'], reverb: 'outdoor',
   doors: [
-    { id: 'dining_court', to: 'dining', at: [3, 0, -6], style: 'single' },
-    { id: 'gate_court', to: 'front_gate', at: [7, 0, 2], style: 'gate' },
+    { id: 'dining_court', to: 'dining', at: [3, 0, -6], style: 'single', lock: 'bolted' },
+    { id: 'gate_court', to: 'front_gate', at: [7, 0, 2], style: 'gate', lock: { flag: 'never', msg: 'chained' } },
     { id: 'court_pond', to: 'pond_path', at: [-7, 0, 0], style: 'gate' },
     { id: 'court_green', to: 'greenhouse', at: [0, 0, 6], style: 'double', lock: 'greenhouse_key' },
     { id: 'balcony_ladder', to: 'west_balcony', at: [-4, 0, -6], style: 'ladder' },
@@ -2422,10 +2443,10 @@ ROOMS.foyer = {
     b.stairs(-1.5, -4.6, 1.5, -1.4, 'N', 0, 3.5, 'wood_dark', { noWalk: true }); b.solid(-1.6, -4.6, 1.6, -1.45);
     // balcony slab on posts (walkable underneath)
     b.deco(0, -5.3, 14, 1.4, 0.3, 'wood_panel', { y: 3.2 }); b.floorRect(-7, -6, 7, -4.6, 'wood_planks', { y: 3.502 });
-    for (const x of [-6.6, -3.2, 3.2, 6.6]) b.box(x, -4.75, 0.2, 0.2, 3.2, 'wood_dark');
+    for (const x of [-6.6, -3.2, 3.2, 6.6]) { b.box(x, -4.75, 0.24, 0.24, 3.0, 'marble'); b.deco(x, -4.75, 0.36, 0.36, 0.2, 'wood_dark', { y: 3.0 }); b.deco(x, -4.75, 0.34, 0.34, 0.12, 'wood_dark'); }
     for (let x = -6.5; x <= 6.5; x += 0.5) if (Math.abs(x) > 1.6) b.deco(x, -4.65, 0.06, 0.06, 1, 'wood_dark', { y: 3.5 });
     b.deco(-4.3, -4.65, 5.4, 0.1, 0.08, 'wood_dark', { y: 4.5 }); b.deco(4.3, -4.65, 5.4, 0.1, 0.08, 'wood_dark', { y: 4.5 });
-    b.prop('pillar', -2.6, -1.2, 0, { s: 0.45, h: 3.5 }); b.prop('pillar', 2.6, -1.2, 0, { s: 0.45, h: 3.5 });
+    for (const sx of [-1, 1]) { b.prop('newel', sx * 1.62, -1.35); rod(b, 'wood_dark', [sx * 1.62, 1.05, -1.35], [sx * 1.62, 4.5, -4.6], 0.05, 5); for (let k = 1; k < 9; k++) { const t = k / 9, zz = lerp(-1.35, -4.6, t), yb = 3.5 * t + 0.05; rod(b, 'wood_dark', [sx * 1.62, yb, zz], [sx * 1.62, yb + 0.95, zz], 0.02, 4); } }
     b.prop('clock', -6.6, -3.2, 90); b.anchor('clock', -6.4, 1.6, -3.2);
     b.prop('table', 5.8, 4.4, 90, { w: 1.2, d: 0.5, h: 0.85 });
     b.window(-4.5, 2.6, 6, 1.3, 2.2); b.window(4.5, 2.6, 6, 1.3, 2.2);
@@ -2546,7 +2567,7 @@ ROOMS.study = {
   doors: [{ id: 'gallery_study', to: 'gallery', at: [-3, 0, 0], style: 'single' }],
   items: [{ id: 'study_shells', item: 'shells', at: [2.4, 0.82, 2.0] }, { id: 'scale_note', file: 'scale_note', at: [0, 0.78, -1.6] }],
   spots: [{ id: 'gun_cabinet', at: [2.6, 1.2, -2.2], r: 0.6, gives: 'shotgun', text: 'gun_cabinet' }],
-  build(b) { R_STD(b, { floor: 'rug_persian', fuv: 2, wall: 'wood_panel', dado: 0 }); b.prop('desk', 0, -1.6, 0, { w: 1.6 }); b.prop('cabinet', 2.6, -2.6, 0, { w: 1, d: 0.5, h: 2 }); b.prop('bookshelf', -2.8, 1.5, 90, { w: 2.5 }); b.prop('table', 2.4, 2.0, 0, { w: 0.8, d: 0.6 });  b.clock(-2.97, 2.3, -1.8, 0.36); b.painting(0, 2.1, -2.97, 5, 0.8, 1.0); b.prop('candelabra', 0.4, -1.6, 0, { y: 0.77 }); },
+  build(b) { R_STD(b, { floor: 'rug_persian', fuv: 2, wall: 'wood_panel', dado: 0 }); b.prop('desk', 0, -1.6, 0, { w: 1.6 }); b.prop('guncabinet', 2.6, -2.6, 0); b.prop('bookshelf', -2.8, 1.5, 90, { w: 2.5 }); b.prop('table', 2.4, 2.0, 0, { w: 0.8, d: 0.6 });  b.clock(-2.97, 2.3, -1.8, 0.36); b.painting(0, 2.1, -2.97, 5, 0.8, 1.0); b.prop('candelabra', 0.4, -1.6, 0, { y: 0.77 }); },
 };
 ROOMS.east_hall = {
   name: 'East Hall', area: 'ground', floorMat: 'wood', size: [4, 3.6, 12], map: { floor: 'ground', x: 13, z: 4 },
@@ -2598,7 +2619,7 @@ ROOMS.bathroom = {
   spots: [{ id: 'tub', at: [0.8, 0.6, -1.4], r: 0.6, gives: 'crest_summer', text: 'tub' }],
   examine: [{ text: 'mirror', at: [-1.95, 1.6, 0.5], r: 0.5 }],
   mirror: { x: -1.97, y: 1.6, z: 0.5, w: 0.6, h: 0.8 }, leaks: 1,
-  build(b) { R_STD(b, { floor: 'tile_checker', wall: 'tile_bath', dado: 0, wuv: 0.8 }); b.prop('bathtub', 0.8, -1.4, 0); b.box(-1.6, 0.5, 0.6, 0.5, 0.85, 'tile_bath'); b.deco(-1.98, 0.5, 0.02, 0.7, 0.9, 'wood_dark', { y: 1.15 }); },
+  build(b) { R_STD(b, { floor: 'tile_checker', wall: 'tile_bath', dado: 0, wuv: 0.8 }); b.prop('bathtub', 0.8, -1.4, 0); PROPS.sink(b, -1.65, 0.5, deg(90)); b.deco(-1.98, 0.5, 0.02, 0.7, 0.9, 'wood_dark', { y: 1.15 }); },
 };
 ROOMS.linen_hall = {
   name: 'Linen Hall', area: 'upper', floorMat: 'carpet', size: [8, 3, 2.6], silent: true, map: { floor: 'upper', x: -9, z: -4 },
@@ -2642,7 +2663,7 @@ ROOMS.wine_cellar = {
   enemies: { phase1: [{ type: 'husk', at: [-2, 0, 1], yaw: 90, state: 'idle' }, { type: 'husk', at: [2, 0, 2.5], yaw: 0, state: 'dormant' }] },
   spores: 1,
   leaks: 2, cold: true,
-  build(b) { R_STD(b, { floor: 'flagstone', wall: 'stone_cellar', dado: 0, ceil: 'stone_cellar' }); for (const z of [-2, 0.5]) b.prop('shelf', -2, z, 0, { w: 4, d: 0.5, h: 2 }); b.prop('shelf', -4, 3.6, 0, { w: 1.8, d: 0.6, h: 0.9 }); },
+  build(b) { R_STD(b, { floor: 'flagstone', wall: 'stone_cellar', dado: 0, ceil: 'stone_cellar' }); for (const z of [-2, 0.5]) b.prop('winerack', -2, z, 0, { w: 4 }); b.prop('shelf', -4, 3.6, 0, { w: 1.8, d: 0.6, h: 0.9 }); },
 };
 ROOMS.boiler_room = {
   name: 'Boiler Room', area: 'basement', floorMat: 'metal', size: [8, 4, 8], save: true, map: { floor: 'basement', x: 22, z: 22 },
@@ -2671,10 +2692,9 @@ ROOMS.greenhouse = {
   name: 'Greenhouse', area: 'greenhouse', floorMat: 'earth', size: [14, 5, 10], map: { floor: 'exterior', x: -18, z: 22.5 },
   fog: { color: [5, 8, 6], near: 4, far: 15 }, grade: { tint: [0.95, 1.05, 0.9], gamma: 1, lift: [0, 0.01, 0] }, ambient: [0.05, 0.06, 0.05], ambience: ['rain_roof'], reverb: 'greenhouse',
   lights: [{ pos: [0, 4.5, 0], color: [0.5, 0.6, 0.5], radius: 9, flicker: 'phase2' }],
-  doors: [{ id: 'court_green', to: 'courtyard', at: [0, 0, -5], style: 'double' }, { id: 'green_pump', to: 'pump_room', at: [-7, 0, 2], style: 'single' }, { id: 'green_hatch', to: 'lab_antechamber', at: [4, 0, 2.5], style: 'hatch', free: true, face: 0, lock: { flag: 'flooded', msg: 'hatch_rootbed' } }],
+  doors: [{ id: 'court_green', to: 'courtyard', at: [0, 0, -5], style: 'double' }, { id: 'green_pump', to: 'pump_room', at: [-7, 0, 2], style: 'single' }, { id: 'green_hatch', to: 'lab_antechamber', at: [4, 0, 0.75], style: 'hatch', free: true, face: 180, lock: { flag: 'flooded', msg: 'hatch_rootbed' } }],
   items: [{ id: 'green_bitter', item: 'bitterroot', at: [-5, 0.8, -3] }, { id: 'silas_note', file: 'silas_note', at: [-5, 0.97, -3.2] }, { id: 'greenhouse_ledger', file: 'greenhouse_ledger', at: [0, 0.97, -3.2] }, { id: 'green_ribbon', item: 'ribbon', at: [-4, 0.97, 3], noHard: true }],
-  examine: [{ text: 'root_bed', at: [4, 0.4, 2.5], r: 1.2 }],
-  build(b) { b.floor('earth_wet', { uv: 1.5 }); b.ceiling('glass_pane', { uv: 2 }); b.walls({ tex: 'glass_pane', dado: 0.8, dadoTex: 'stone_cellar', uv: 2 }); for (const x of [-5, 0]) b.prop('bench', x, -3, 0, { w: 3.5, tex: 'wood_dark' }); b.prop('bench', -4, 3, 0, { w: 3, tex: 'wood_dark' }); b.box(4, 2.5, 3, 2, 0.3, 'root_bark'); },
+  build(b) { b.floor('earth_wet', { uv: 1.5 }); b.ceiling('glass_pane', { uv: 2 }); b.walls({ tex: 'glass_pane', dado: 0.8, dadoTex: 'stone_cellar', uv: 2 }); for (const x of [-5, 0]) b.prop('bench', x, -3, 0, { w: 3.5, tex: 'wood_dark' }); b.prop('bench', -4, 3, 0, { w: 3, tex: 'wood_dark' }); b.box(4, 2.5, 3.2, 2.2, 0.45, 'stone_cellar', { uvScale: 0.6 }); b.deco(4, 2.5, 2.9, 1.9, 0.02, 'earth_wet', { y: 0.45, ao: false }); PROPS.rootmass(b, 3.2, 2.4, 0, { s: 0.8, h: 1.0 }); PROPS.rootmass(b, 4.8, 2.7, 0, { s: 0.7, h: 0.8 }); },
 };
 ROOMS.pump_room = {
   name: 'Pump Room', area: 'greenhouse', floorMat: 'metal', size: [6, 3.4, 6], map: { floor: 'exterior', x: -28, z: 24.5 },
@@ -2684,7 +2704,7 @@ ROOMS.pump_room = {
   spots: [{ id: 'valves', at: [-2.8, 1.3, 0], r: 0.8, gives: null, setFlag: 'flooded', needs: 'valve_handle', text: 'valves' }],
   examine: [{ text: 'gauge_diagram', at: [0, 1.6, -2.95], r: 0.6 }],
   items: [{ id: 'pump_manual', file: 'pump_manual', at: [1.6, 0.05, -2.3] }],
-  build(b) { R_STD(b, { floor: 'metal_grate', wall: 'stone_cellar', dado: 0, ceil: 'stone_cellar' }); b.prop('pipes', 0, -2.8, 0, { w: 6, y: 1.8 }); b.box(-2.7, 0, 0, 0.6, 1.6, 2.4, 'iron'); b.prop('boiler', 1.6, 2, 0); },
+  build(b) { R_STD(b, { floor: 'metal_grate', wall: 'stone_cellar', dado: 0, ceil: 'stone_cellar' }); b.prop('pipes', 0, -2.8, 0, { w: 6, y: 1.8 }); PROPS.manifold(b, -2.7, 0); b.prop('boiler', 1.6, 2, 0); },
 };
 // ================= LABORATORY =================
 ROOMS.lab_antechamber = {
@@ -2719,7 +2739,7 @@ ROOMS.elevator = {
   fog: { color: [3, 4, 4], near: 2, far: 8 }, ambient: [0.05, 0.055, 0.055], ambience: ['fluorescent'], reverb: 'tile_small',
   lights: [{ pos: [0, 2.7, 0], color: [0.7, 0.75, 0.7], radius: 4, flicker: 'always' }],
   doors: [{ id: 'lab_elevator', to: 'laboratory', at: [-1.5, 0, 0], style: 'gate' }, { id: 'elevator_attic', to: 'attic', at: [1.5, 0, 0], style: 'gate' }],
-  build(b) { R_STD(b, { floor: 'metal_grate', wall: 'metal_plate', dado: 0, ceil: 'metal_plate' }); },
+  build(b) { R_STD(b, { floor: 'metal_grate', wall: 'metal_plate', dado: 0, ceil: 'metal_plate' }); PROPS.elevatorcage(b); },
 };
 ROOMS.root_chamber = {
   name: 'Root Chamber', area: 'lab', floorMat: 'earth', size: [16, 7, 16], dark: true, map: { floor: 'basement', x: 22, z: 56 },
@@ -2828,7 +2848,8 @@ class RoomBuilder {
   }
   // axis-aligned prop box (y = bottom); collides on XZ unless opts.collide === false
   box(x, y, z, w, h, d, tex, opts = {}) {
-    const m = this.mb(tex); const tmp = new MB(); tmp.box(x, y, z, w, h, d, { uvScale: opts.uvScale || 1, skip: opts.skip });
+    if (opts.collideOnly) { this.boxes.push({ x0: x - w / 2, z0: z - d / 2, x1: x + w / 2, z1: z + d / 2, y0: y, y1: y + h }); return this; }
+    const m = this.mb(tex); const tmp = new MB(); tmp.box(x, y, z, w, h, d, { uvScale: opts.faceUV ? 0 : (opts.uvScale || 1), skip: opts.skip });
     for (let k = 0; k < tmp.v.length; k += 11) { const a = opts.ao === false ? [1, 1, 1] : this.ao([tmp.v[k], tmp.v[k + 1], tmp.v[k + 2]]); const c = opts.col || [1, 1, 1]; tmp.v[k + 8] = a[0] * c[0]; tmp.v[k + 9] = a[1] * c[1]; tmp.v[k + 10] = a[2] * c[2]; }
     m.merge(tmp);
     if (opts.collide !== false && y < 1.2) this.boxes.push({ x0: x - w / 2, z0: z - d / 2, x1: x + w / 2, z1: z + d / 2, y0: y, y1: y + h });
@@ -2871,12 +2892,12 @@ const Collide = {
   },
   inRect: (a, x, z) => x >= a.x0 && x <= a.x1 && z >= a.z0 && z <= a.z1,
   // resolve a body: returns {x,z}
-  move(room, x, z, r, feetY, height) {
-    const p = [x, z], step = TUNING.player.stepUp;
+  move(room, x, z, r, feetY, height, clearY) {
+    const p = [x, z], step = TUNING.player.stepUp, clear = clearY ?? feetY + step;
     for (let it = 0; it < 4; it++) {
       let any = false;
       for (const s of room.segs) any = Collide.pushSeg(p, r, s) || any;
-      for (const b of room.boxes) if (b.y0 < feetY + height && b.y1 > feetY + step) any = Collide.pushBox(p, r, b) || any;
+      for (const b of room.boxes) if (b.y0 < feetY + height && b.y1 > clear) any = Collide.pushBox(p, r, b) || any;
       for (const a of room.floors) { if (Collide.circleRect(p[0], p[1], r * 0.98, a) && Collide.areaY(a, p[0], p[1]) > feetY + step) any = Collide.pushBox(p, r, a) || any; }
       for (const d of room.doorBlocks || []) any = Collide.pushBox(p, r, d) || any;
       if (!any) break;
@@ -2986,7 +3007,7 @@ class RoomAPI {
       const [x0, z0, x1, z1] = sides[s], len = Math.hypot(x1 - x0, z1 - z0), ux = (x1 - x0) / len, uz = (z1 - z0) / len;
       const opens = [];
       for (const d of this.def.doors || []) {
-        if (d.free) continue; const st = DOOR_STYLE[d.style || 'single']; if (st.w && d.style === 'hatch') continue;
+        if (d.free) continue; const st = DOOR_STYLE[d.style || 'single'];
         if (this.sideOf(d.at[0], d.at[2]) !== s) continue;
         const u = (d.at[0] - x0) * ux + (d.at[2] - z0) * uz, w = d.w || st.w; opens.push([u - w / 2, u + w / 2, d.h || st.h]);
       }
@@ -3079,7 +3100,13 @@ const PROPS = {
   chair(b, x, z, r) { const fx = Math.sin(r), fz = Math.cos(r); b.box(x, z, 0.45, 0.45, 0.46, 'wood_dark', { uvScale: 0.5 }); b.deco(x - fx * 0.2, z - fz * 0.2, Math.abs(fz) * 0.45 + 0.05, Math.abs(fx) * 0.45 + 0.05, 0.5, 'wood_dark', { y: 0.46 }); },
   counter(b, x, z, r, o) { const w = o.w || 2, d = o.d || 0.6; const sw = Math.abs(Math.cos(r)) > 0.5; b.box(x, z, sw ? w : d, sw ? d : w, 0.9, o.tex || 'wood_dark', { uvScale: 0.5 }); b.deco(x, z, (sw ? w : d) + 0.04, (sw ? d : w) + 0.04, 0.04, 'marble', { y: 0.9 }); },
   cabinet(b, x, z, r, o) { const w = o.w || 1, d = o.d || 0.45, h = o.h || 2; const sw = Math.abs(Math.cos(r)) > 0.5; b.box(x, z, sw ? w : d, sw ? d : w, h, o.tex || 'wood_dark', { uvScale: 0.5 }); },
-  shelf(b, x, z, r, o) { PROPS.cabinet(b, x, z, r, { h: 2.2, ...o }); },
+  shelf(b, x, z, r, o) {
+    const w = o.w || 1, d = o.d || 0.4, h = o.h || 2.2, L = (lx, lz, W, D, H, tex, oo = {}) => localBox(b, x, z, r, lx, lz, W, D, H, tex, oo);
+    L(0, -d / 2 + 0.02, w, 0.04, h, 'wood_dark'); for (const s of [-1, 1]) L(s * (w / 2 - 0.02), 0, 0.04, d, h, 'wood_dark');
+    const rnd = mulberry32(hashStr('shelf' + x + z));
+    for (let k = 0; k < 4; k++) { const y = 0.1 + k * (h - 0.2) / 3.4; L(0, 0, w - 0.04, d, 0.03, 'wood_dark', { y }); if (k < 3) for (let j = 0; j < Math.floor(w / 0.2); j++) if (rnd() < 0.7) L(-w / 2 + 0.14 + j * 0.2, 0.02, 0.1, 0.1, 0.12 + rnd() * 0.1, rnd() < 0.5 ? 'glass_pane' : 'terracotta', { y: y + 0.03, ao: false }); }
+    b.solid(x - (Math.abs(Math.cos(r)) > 0.5 ? w : d) / 2, z - (Math.abs(Math.cos(r)) > 0.5 ? d : w) / 2, x + (Math.abs(Math.cos(r)) > 0.5 ? w : d) / 2, z + (Math.abs(Math.cos(r)) > 0.5 ? d : w) / 2, 0, h);
+  },
   stove(b, x, z, r) { b.box(x, z, 0.9, 0.7, 0.85, 'iron'); b.deco(x, z, 0.3, 0.3, 1.6, 'iron', { y: 0.85 }); },
   clock(b, x, z, r) { const sw = Math.abs(Math.cos(r)) > 0.5; b.box(x, z, sw ? 0.6 : 0.4, sw ? 0.4 : 0.6, 2.2, 'wood_dark', { uvScale: 0.5 }); },
   fireplace(b, x, z, r, o) { const sw = Math.abs(Math.cos(r)) > 0.5; b.box(x, z, sw ? 1.8 : 0.5, sw ? 0.5 : 1.8, 1.3, 'stone_cellar'); },
@@ -3126,6 +3153,185 @@ Object.assign(PROPS, {
   candelabra(b, x, z, r, o) { b.deco(x, z, 0.05, 0.05, 0.4, 'brass', { y: o.y || 0.8 }); b.deco(x, z, 0.3, 0.04, 0.04, 'brass', { y: (o.y || 0.8) + 0.3 }); for (const s of [-1, 0, 1]) b.deco(x + s * 0.14, z, 0.03, 0.03, 0.12, 'linen', { y: (o.y || 0.8) + 0.34 }); },
   plant(b, x, z) { b.box(x, z, 0.4, 0.4, 0.4, 'terracotta'); b.deco(x, z, 0.5, 0.5, 0.6, 'hedge', { y: 0.4 }); },
   jars(b, x, z, r, o) { const sw = Math.abs(Math.cos(r)) > 0.5, w = o.w || 1.5; b.box(x, z, sw ? w : 0.5, sw ? 0.5 : w, 2, 'iron', { uvScale: 0.5 }); for (let k = 0; k < 4; k++) for (const y of [0.9, 1.5]) { const u = (k - 1.5) / 4 * w; b.deco(x + (sw ? u : 0.26 * Math.sign(Math.sin(r) || 1)), z + (sw ? 0.26 * Math.sign(Math.cos(r) || 1) : u), 0.18, 0.18, 0.32, 'glass_pane', { y, ao: false }); } },
+});
+// ---- polish: props built from parts in a local frame (lx across, lz out from the wall), rotation in 90 degree steps ----
+function localBox(b, x, z, r, lx, lz, w, d, h, tex, opts = {}) {
+  const n = [Math.round(Math.sin(r)), Math.round(Math.cos(r))], rt = [n[1], -n[0]], sw = Math.abs(n[1]) > 0.5;
+  const cx = x + rt[0] * lx + n[0] * lz, cz = z + rt[1] * lx + n[1] * lz;
+  (opts.solid ? b.box : b.deco).call(b, cx, cz, sw ? w : d, sw ? d : w, h, tex, opts);
+}
+function localMB(b, x, z, r, tex, mb, ly = 0) { b.rb.add(tex, mb, m4.mul(m4.translate(x, ly, z), m4.rotY(r))); }
+Object.assign(PROPS, {
+  fireplace(b, x, z, r) {
+    const L = (lx, lz, w, d, h, tex, o = {}) => localBox(b, x, z, r, lx, lz, w, d, h, tex, o);
+    L(0, -0.12, 2.1, 0.3, 2.9, 'plaster');                       // chimney breast
+    L(-0.78, 0.12, 0.42, 0.4, 1.15, 'stone_cellar', { uvScale: 0.5 }); L(0.78, 0.12, 0.42, 0.4, 1.15, 'stone_cellar', { uvScale: 0.5 }); // jambs
+    L(0, 0.12, 1.98, 0.42, 0.25, 'marble', { y: 1.15 });          // lintel
+    L(0, 0.17, 2.3, 0.62, 0.08, 'wood_dark', { y: 1.4 });         // mantel shelf
+    L(0, 0.02, 1.14, 0.06, 1.15, 'firebrick', { faceUV: true });  // back of the firebox
+    L(-0.56, 0.1, 0.04, 0.3, 1.15, 'firebrick'); L(0.56, 0.1, 0.04, 0.3, 1.15, 'firebrick');
+    L(0, 0.1, 1.14, 0.3, 0.04, 'black', { y: 1.11 });
+    L(0, 0.45, 2.3, 0.5, 0.05, 'marble');                         // hearth
+    L(0, 0.15, 0.7, 0.25, 0.03, 'ash', { y: 0.01 }); for (const s of [-1, 0, 1]) L(s * 0.25, 0.15, 0.03, 0.25, 0.14, 'iron', { y: 0.02 }); // grate
+    L(-0.6, 0.17, 0.06, 0.06, 0.25, 'brass', { y: 1.48 }); L(0.6, 0.17, 0.06, 0.06, 0.25, 'brass', { y: 1.48 }); // candlesticks
+    L(0, 0.1, 2.3, 0.7, 1.4, 'black', { solid: true, collideOnly: true });
+  },
+  fountain(b, x, z) {
+    const stone = new MB(), water = new MB(), mar = new MB();
+    Prim.cyl(stone, 10, 1.55, 1.55, 0.55, { caps: false }); withT(stone, m4.translate(0, 0.55, 0), q => Prim.cyl(q, 10, 1.68, 1.68, 0.1));
+    Prim.cyl(stone, 10, 1.4, 1.4, 0.55, { caps: false }); // inner wall
+    withT(water, m4.translate(0, 0.45, 0), q => Prim.cyl(q, 10, 1.4, 1.4, 0.01));
+    Prim.lathe(mar, [[0.32, 0], [0.22, 0.2], [0.14, 0.8], [0.2, 1.2], [0.75, 1.35], [0.8, 1.45], [0.1, 1.45], [0.08, 1.8], [0.2, 1.9], [0.0, 2.1]], 8);
+    withT(water, m4.translate(0, 1.42, 0), q => Prim.cyl(q, 8, 0.72, 0.72, 0.01));
+    localMB(b, x, z, 0, 'stone_cellar', stone); localMB(b, x, z, 0, 'water', water); localMB(b, x, z, 0, 'marble', mar);
+    b.solid(x - 1.6, z - 1.6, x + 1.6, z + 1.6, 0, 0.7);
+  },
+  cabinet(b, x, z, r, o) {
+    const w = o.w || 1, d = o.d || 0.45, h = o.h || 2, L = (lx, lz, W, D, H, tex, oo = {}) => localBox(b, x, z, r, lx, lz, W, D, H, tex, oo);
+    if (o.tex && o.tex !== 'wood_dark') { L(0, 0, w, d, h, o.tex, { solid: true, uvScale: 0.5 }); return; }
+    L(0, 0, w, d, h - 0.06, 'wood_dark', { solid: true, uvScale: 0.5 }); L(0, 0, w + 0.06, d + 0.05, 0.06, 'wood_dark', { y: h - 0.06 });
+    const doors = w > 0.9 ? 2 : 1; for (let k = 0; k < doors; k++) L((k - (doors - 1) / 2) * w / doors, d / 2 + 0.005, w / doors - 0.04, 0.01, h - 0.2, 'door_wood', { y: 0.08, faceUV: true });
+    for (let k = 0; k < doors; k++) L((k - (doors - 1) / 2) * w / doors + (doors === 2 ? (k ? -1 : 1) * 0.06 : 0.12), d / 2 + 0.03, 0.03, 0.04, 0.1, 'brass', { y: h * 0.48 });
+  },
+  wardrobe(b, x, z, r, o) { PROPS.cabinet(b, x, z, r, { w: 1.4, d: 0.6, h: 2.2, ...o }); },
+  counter(b, x, z, r, o) {
+    const w = o.w || 2, d = o.d || 0.6, L = (lx, lz, W, D, H, tex, oo = {}) => localBox(b, x, z, r, lx, lz, W, D, H, tex, oo);
+    L(0, 0, w, d, 0.86, 'wood_dark', { solid: true, uvScale: 0.5 }); L(0, 0, w + 0.04, d + 0.04, 0.05, 'marble', { y: 0.86 });
+    const n = Math.max(1, Math.round(w / 0.6)); for (let k = 0; k < n; k++) { L((k - (n - 1) / 2) * w / n, d / 2 + 0.005, w / n - 0.05, 0.01, 0.62, 'door_wood', { y: 0.12, faceUV: true }); L((k - (n - 1) / 2) * w / n, d / 2 + 0.03, 0.12, 0.03, 0.03, 'brass', { y: 0.72 }); }
+    L(0, d / 2 - 0.03, w, 0.06, 0.1, 'black');
+  },
+  stove(b, x, z, r) {
+    const L = (lx, lz, W, D, H, tex, oo = {}) => localBox(b, x, z, r, lx, lz, W, D, H, tex, oo);
+    L(0, 0, 0.9, 0.7, 0.75, 'iron', { solid: true, y: 0.1 }); for (const sx of [-1, 1]) for (const sz of [-1, 1]) L(sx * 0.38, sz * 0.28, 0.06, 0.06, 0.1, 'iron');
+    L(0, 0, 0.94, 0.74, 0.05, 'gunmetal', { y: 0.85 }); L(-0.15, 0.355, 0.42, 0.01, 0.38, 'black', { y: 0.25 }); L(0.28, 0.355, 0.22, 0.01, 0.2, 'black', { y: 0.45 });
+    L(-0.15, 0.37, 0.3, 0.02, 0.03, 'brass', { y: 0.6 }); for (const s of [-1, 1]) L(s * 0.22, 0, 0.26, 0.26, 0.02, 'black', { y: 0.9 });
+    L(0, -0.25, 0.16, 0.16, 2.0, 'iron', { y: 0.9 });
+    b.solid(x - 0.47, z - 0.37, x + 0.47, z + 0.37, 0, 0.9);
+  },
+  crate(b, x, z, r, o) { const s = o.s || 0.7; b.box(x, z, s, s, s, 'crate', { faceUV: true }); },
+  itembox(b, x, z, r) {
+    const L = (lx, lz, W, D, H, tex, oo = {}) => localBox(b, x, z, r, lx, lz, W, D, H, tex, oo);
+    L(0, 0, 1.0, 0.6, 0.45, 'wood_dark', { solid: true, uvScale: 0.5 }); L(0, -0.02, 1.04, 0.64, 0.16, 'wood_dark', { y: 0.45, uvScale: 0.5 });
+    for (const s of [-0.38, 0, 0.38]) L(s, 0, 0.06, 0.66, 0.62, 'brass', { y: 0.0 }); L(0, 0.33, 0.12, 0.02, 0.14, 'brass', { y: 0.36 });
+  },
+  typewriter(b, x, z, r) {
+    PROPS.table(b, x, z, r, { w: 0.9, d: 0.6, h: 0.74 }); const L = (lx, lz, W, D, H, tex, oo = {}) => localBox(b, x, z, r, lx, lz, W, D, H, tex, oo);
+    L(0, 0.02, 0.42, 0.3, 0.1, 'gunmetal', { y: 0.74 }); L(0, 0.13, 0.4, 0.08, 0.03, 'black', { y: 0.84 }); L(0, -0.1, 0.5, 0.08, 0.08, 'iron', { y: 0.84 });
+    L(0, -0.11, 0.3, 0.01, 0.22, 'linen', { y: 0.9 }); L(0.3, 0.1, 0.2, 0.14, 0.01, 'linen', { y: 0.74 });
+  },
+  sofa(b, x, z, r) {
+    const L = (lx, lz, W, D, H, tex, oo = {}) => localBox(b, x, z, r, lx, lz, W, D, H, tex, oo);
+    L(0, 0, 2, 0.9, 0.42, 'velvet', { solid: true, faceUV: true }); L(0, -0.33, 2, 0.24, 0.45, 'velvet', { y: 0.42, faceUV: true });
+    for (const s of [-1, 1]) L(s * 0.92, 0.05, 0.16, 0.8, 0.22, 'velvet', { y: 0.42 }); for (const s of [-1, 1]) for (const t of [-1, 1]) L(s * 0.9, t * 0.38, 0.08, 0.08, 0.08, 'wood_dark', { y: -0.04 });
+  },
+  bathtub(b, x, z, r) {
+    const L = (lx, lz, W, D, H, tex, oo = {}) => localBox(b, x, z, r, lx, lz, W, D, H, tex, oo); // r: long axis across
+    L(0, 0, 1.7, 0.8, 0.52, 'tile_bath', { solid: true, y: 0.1, uvScale: 0.6 }); L(0, 0, 1.78, 0.86, 0.06, 'marble', { y: 0.6 });
+    L(0, 0, 1.5, 0.6, 0.02, 'water', { y: 0.5, ao: false }); for (const s of [-1, 1]) for (const t of [-1, 1]) L(s * 0.72, t * 0.3, 0.1, 0.1, 0.12, 'brass');
+    L(-0.78, 0, 0.06, 0.06, 0.3, 'brass', { y: 0.6 });
+  },
+  boiler(b, x, z) {
+    const body = new MB(), trim = new MB(); Prim.cyl(body, 10, 0.95, 0.95, 2.3); withT(body, m4.translate(0, 2.3, 0), q => Prim.lathe(q, [[0.95, 0], [0.8, 0.3], [0.4, 0.5], [0.2, 0.55], [0, 0.56]], 10));
+    for (const y of [0.3, 1.2, 2.1]) withT(trim, m4.translate(0, y, 0), q => Prim.cyl(q, 10, 0.98, 0.98, 0.08, { caps: false }));
+    withT(trim, m4.mul(m4.translate(0, 1.6, 0.92), m4.rotX(PI / 2)), q => Prim.cyl(q, 8, 0.18, 0.18, 0.1)); withT(trim, m4.translate(0, 2.7, 0), q => Prim.cyl(q, 6, 0.18, 0.18, 1.3));
+    localMB(b, x, z, 0, 'iron', body); localMB(b, x, z, 0, 'brass', trim); b.solid(x - 1, z - 1, x + 1, z + 1, 0, 3);
+    b.clocks.push({ pos: [x, 1.65, z + 0.99], rot: 0, size: 0.3 });
+  },
+  tank(b, x, z, r, o) {
+    const s = o.s || 1.2, h = o.h || 2.0, gl = new MB(), br = new MB(), sp = new MB();
+    Prim.cyl(gl, 8, s / 2, s / 2, h - 0.3, { caps: false }); withT(br, m4.translate(0, h - 0.3, 0), q => Prim.cyl(q, 8, s / 2 + 0.04, s / 2 - 0.05, 0.3)); Prim.cyl(br, 8, s / 2 + 0.05, s / 2 + 0.05, 0.12);
+    withT(sp, m4.translate(0, 0.3, 0), q => { Prim.tbox(q, 0.25, 0.18, 0.18, 0.14, 0.7); q.box(0, 0.7, 0, 0.18, 0.2, 0.18); });
+    localMB(b, x, z, 0, 'water', gl, 0.12); localMB(b, x, z, 0, 'brass', br); localMB(b, x, z, 0, 'fungus', sp);
+    b.solid(x - s / 2, z - s / 2, x + s / 2, z + s / 2, 0, h);
+  },
+  boat(b, x, z) {
+    const hull = new MB(); Prim.extrude(hull, [[-0.7, 0.55], [-0.55, 0], [0.55, 0], [0.7, 0.55]], 3.6); withT(hull, m4.mul(m4.translate(0, 0, -1.8), m4.rotY(PI / 4)), q => q.box(0, 0, 0, 0.9, 0.55, 0.9));
+    b.rb.add('wood_dark', hull, m4.translate(x, -0.15, z)); b.solid(x - 0.7, z - 2.3, x + 0.7, z + 1.8, 0, 0.6);
+  },
+});
+// ---- polish 2: props that read as what they are ----
+// a straight rod (cylinder) between two points, merged into a texture batch
+function rod(b, tex, a, c, r = 0.04, seg = 5) {
+  const d = v3.sub(c, a), len = v3.len(d); if (len < 1e-4) return; const n = v3.scale(d, 1 / len);
+  const yaw = Math.atan2(n[0], n[2]), pitch = Math.acos(clamp(n[1], -1, 1));
+  const mb = new MB(); Prim.cyl(mb, seg, r, r, len); b.rb.add(tex, mb, m4.mul(m4.translate(a[0], a[1], a[2]), m4.mul(m4.rotY(yaw), m4.rotX(pitch))));
+}
+Object.assign(PROPS, {
+  // newel post at the foot of a staircase: square post, moulded cap, ball finial
+  newel(b, x, z) { b.box(x, z, 0.2, 0.2, 1.05, 'wood_dark', { uvScale: 0.5 }); b.deco(x, z, 0.26, 0.26, 0.06, 'wood_dark', { y: 1.05 }); const m = new MB(); Prim.lathe(m, [[0, 0], [0.06, 0.02], [0.1, 0.09], [0.06, 0.17], [0, 0.19]], 8); b.rb.add('brass', m, m4.translate(x, 1.11, z)); },
+  // the cruiser: body, cabin, wheels, light bar, door stripe
+  cruiser(b, x, z, r) {
+    const L = (lx, lz, W, D, H, tex, o = {}) => localBox(b, x, z, r, lx, lz, W, D, H, tex, o);
+    L(0, 0, 1.9, 4.6, 0.55, 'gunmetal', { y: 0.3, solid: true }); L(0, -0.2, 1.7, 2.2, 0.5, 'gunmetal', { y: 0.85 });
+    L(0, -0.2, 1.62, 2.1, 0.42, 'window_dark', { y: 0.88, faceUV: true }); L(0, -0.2, 1.72, 2.0, 0.04, 'gunmetal', { y: 1.33 });
+    L(0, -0.2, 1.0, 0.25, 0.1, 'brass', { y: 1.37 }); L(-0.3, -0.2, 0.3, 0.2, 0.08, 'blood_0', { y: 1.38 });
+    L(0, 0.2, 1.92, 0.8, 0.12, 'linen', { y: 0.55 }); L(0, 2.31, 1.6, 0.04, 0.1, 'window_warm', { y: 0.55 });
+    for (const sx of [-0.85, 0.85]) for (const sz of [-1.45, 1.45]) { const w = new MB(); withT(w, m4.rotZ(PI / 2), q => Prim.cyl(q, 8, 0.33, 0.33, 0.24)); const n = [Math.round(Math.sin(r)), Math.round(Math.cos(r))], rt = [n[1], -n[0]]; b.rb.add('black', w, m4.mul(m4.translate(x + rt[0] * sx + n[0] * sz, 0.33, z + rt[1] * sx + n[1] * sz), m4.mul(m4.rotY(r), m4.translate(-0.12, 0, 0)))); }
+  },
+  // iron gate: twin leaves of bars between stone piers, spear tips and a crossbar
+  irongate(b, x, z, w = 18) {
+    for (let px = -w / 2; px <= w / 2 + 1e-3; px += 0.18) { rod(b, 'iron', [x + px, 0, z], [x + px, 2.1, z], 0.02, 4); const tip = new MB(); Prim.cone(tip, 4, 0.04, 0.12); b.rb.add('iron', tip, m4.translate(x + px, 2.1, z)); }
+    for (const y of [0.25, 1.9]) b.deco(x, z, w, 0.05, 0.05, 'iron', { y });
+    for (const px of [-1.6, 1.6]) b.deco(x + px, z, 0.6, 0.6, 2.6, 'stone_cellar', { uvScale: 0.6 });
+    b.deco(x, z, 0.4, 0.4, 0.4, 'iron', { y: 1.0 }); b.solid(x - w / 2, z - 0.1, x + w / 2, z + 0.1, 0, 3);
+  },
+  // tree: trunk with crossed-quad canopy (alpha-tested branches)
+  tree(b, x, z) {
+    const t = new MB(); Prim.cyl(t, 6, 0.28, 0.16, 4.2); b.rb.add('root_bark', t, m4.translate(x, 0, z));
+    const c = new MB(); c.quad([-2.6, 0, 0], [2.6, 0, 0], [2.6, 5.2, 0], [-2.6, 5.2, 0]); c.quad([0, 0, -2.6], [0, 0, 2.6], [0, 5.2, 2.6], [0, 5.2, -2.6]); c.quad([2.6, 0, 0], [-2.6, 0, 0], [-2.6, 5.2, 0], [2.6, 5.2, 0]); c.quad([0, 0, 2.6], [0, 0, -2.6], [0, 5.2, -2.6], [0, 5.2, 2.6]);
+    b.rb.add('tree', c, m4.translate(x, 1.0, z)); b.solid(x - 0.3, z - 0.3, x + 0.3, z + 0.3, 0, 4);
+  },
+  // tangled roots: several tapered trunks leaning together
+  rootmass(b, x, z, r, o) {
+    const s = o.s || 1.2, h = o.h || 2.2, rnd = mulberry32(hashStr('root' + x + ',' + z));
+    for (let k = 0; k < 5; k++) { const a = rnd() * TAU, d = rnd() * s * 0.35; const m = new MB(); Prim.cyl(m, 5, s * (0.22 + rnd() * 0.12), s * 0.08, h * (0.8 + rnd() * 0.3)); b.rb.add('root_bark', m, m4.mul(m4.translate(x + Math.cos(a) * d, 0, z + Math.sin(a) * d), m4.mul(m4.rotX((rnd() - 0.5) * 0.4), m4.rotZ((rnd() - 0.5) * 0.4)))); }
+    b.solid(x - s / 2, z - s * 0.4, x + s / 2, z + s * 0.4, 0, h);
+  },
+  // benches: potting benches (wood) with pots and seedlings, or steel lab benches with glassware
+  bench(b, x, z, r, o) {
+    const w = o.w || 2.4, d = 0.8, wood = o.tex === 'wood_dark', L = (lx, lz, W, D, H, tex, oo = {}) => localBox(b, x, z, r, lx, lz, W, D, H, tex, oo);
+    L(0, 0, w, d, 0.06, wood ? 'wood_dark' : 'metal_plate', { y: 0.88 }); L(0, 0, w - 0.1, d - 0.1, 0.04, wood ? 'wood_dark' : 'iron', { y: 0.3 });
+    for (const s of [-1, 1]) for (const t of [-1, 1]) L(s * (w / 2 - 0.06), t * (d / 2 - 0.06), 0.06, 0.06, 0.88, wood ? 'wood_dark' : 'iron');
+    const rnd = mulberry32(hashStr('bench' + x + z)), n = Math.floor(w / 0.45);
+    for (let k = 0; k < n; k++) {
+      const lx = -w / 2 + 0.25 + k * (w - 0.5) / Math.max(1, n - 1), lz = (rnd() - 0.5) * 0.3;
+      if (wood) { L(lx, lz, 0.2, 0.2, 0.18, 'terracotta', { y: 0.94 }); if (rnd() < 0.7) L(lx, lz, 0.24, 0.24, 0.16 + rnd() * 0.15, rnd() < 0.4 ? 'fungus' : 'hedge', { y: 1.12 }); }
+      else { const kind = rnd(); if (kind < 0.4) L(lx, lz, 0.1, 0.1, 0.22, 'glass_pane', { y: 0.94, ao: false }); else if (kind < 0.7) { L(lx, lz, 0.16, 0.16, 0.1, 'glass_pane', { y: 0.94, ao: false }); L(lx, lz, 0.04, 0.04, 0.14, 'glass_pane', { y: 1.04 }); } else L(lx, lz, 0.3, 0.22, 0.02, 'paper', { y: 0.94 }); }
+    }
+    b.solid(x - (Math.abs(Math.cos(r)) > 0.5 ? w : d) / 2, z - (Math.abs(Math.cos(r)) > 0.5 ? d : w) / 2, x + (Math.abs(Math.cos(r)) > 0.5 ? w : d) / 2, z + (Math.abs(Math.cos(r)) > 0.5 ? d : w) / 2, 0, 0.94);
+  },
+  // pipe runs: round pipes with flanges and brackets
+  pipes(b, x, z, r, o) {
+    const w = o.w || 3, y = o.y || 2.4, sw = Math.abs(Math.cos(r)) > 0.5, dir = sw ? [1, 0, 0] : [0, 0, 1];
+    for (const dy of [0, -0.32]) { const a = [x - dir[0] * w / 2, y + dy, z - dir[2] * w / 2], c = [x + dir[0] * w / 2, y + dy, z + dir[2] * w / 2]; rod(b, 'iron', a, c, 0.08, 6); for (let t = 0.5; t < w; t += 1.5) rod(b, 'brass', v3.add(a, v3.scale(dir, t)), v3.add(a, v3.scale(dir, t + 0.06)), 0.11, 6); }
+  },
+  // pedestal washbasin with a mirror cabinet above
+  sink(b, x, z, r) {
+    const L = (lx, lz, W, D, H, tex, o = {}) => localBox(b, x, z, r, lx, lz, W, D, H, tex, o);
+    L(0, 0, 0.18, 0.18, 0.7, 'marble', { solid: true }); const bowl = new MB(); Prim.lathe(bowl, [[0.06, 0], [0.24, 0.06], [0.3, 0.16], [0.3, 0.2], [0.22, 0.2], [0.16, 0.1], [0, 0.08]], 8);
+    localMB(b, x, z, r, 'marble', bowl, 0.7); L(0, -0.22, 0.04, 0.04, 0.18, 'brass', { y: 0.86 }); L(0, -0.16, 0.03, 0.14, 0.03, 'brass', { y: 1.02 });
+  },
+  // the pump manifold: three pipes rising into a header, each with a square valve socket (wheel fitted when solved)
+  manifold(b, x, z) {
+    b.deco(x, z, 0.5, 2.4, 0.4, 'iron'); rod(b, 'iron', [x, 1.5, z - 1.2], [x, 1.5, z + 1.2], 0.12, 6);
+    for (const dz of [-0.8, 0, 0.8]) { rod(b, 'iron', [x, 0.4, z + dz], [x, 1.5, z + dz], 0.07, 6); b.deco(x + 0.12, z + dz, 0.08, 0.14, 0.14, 'brass', { y: 0.95 }); b.clocks.push({ pos: [x + 0.27, 1.25, z + dz], rot: PI / 2, size: 0.16 }); }
+    b.solid(x - 0.35, z - 1.25, x + 0.35, z + 1.25, 0, 1.7);
+  },
+  // wine racks: a timber frame of diamond cells with bottle ends
+  winerack(b, x, z, r, o) {
+    const w = o.w || 3, h = 2, d = 0.45, L = (lx, lz, W, D, H, tex, oo = {}) => localBox(b, x, z, r, lx, lz, W, D, H, tex, oo);
+    L(0, -d / 2 + 0.02, w, 0.04, h, 'wood_dark'); for (let k = 0; k <= Math.round(w / 0.5); k++) L(-w / 2 + k * w / Math.round(w / 0.5), 0, 0.05, d, h, 'wood_dark');
+    for (let row = 0; row < 7; row++) for (let k = 0; k < Math.round(w / 0.5); k++) for (const s of [-0.12, 0.12]) if (hash2(row * 7 + k, s * 10) > 0.25) L(-w / 2 + 0.25 + k * w / Math.round(w / 0.5) + s, d / 2 - 0.05, 0.08, 0.06, 0.08, hash2(row, k) > 0.5 ? 'window_dark' : 'black', { y: 0.12 + row * 0.27 });
+    b.solid(x - (Math.abs(Math.cos(r)) > 0.5 ? w : d) / 2, z - (Math.abs(Math.cos(r)) > 0.5 ? d : w) / 2, x + (Math.abs(Math.cos(r)) > 0.5 ? w : d) / 2, z + (Math.abs(Math.cos(r)) > 0.5 ? d : w) / 2, 0, h);
+  },
+  // glass-fronted gun cabinet with racked long guns
+  guncabinet(b, x, z, r) {
+    PROPS.cabinet(b, x, z, r, { w: 1, d: 0.5, h: 2 }); const L = (lx, lz, W, D, H, tex, o = {}) => localBox(b, x, z, r, lx, lz, W, D, H, tex, o);
+    L(0, 0.27, 0.86, 0.01, 1.5, 'black', { y: 0.3 }); for (const s of [-0.25, 0, 0.25]) { L(s, 0.24, 0.05, 0.03, 1.2, 'grip_wood', { y: 0.35 }); L(s, 0.24, 0.03, 0.03, 0.4, 'gunmetal', { y: 1.5 }); }
+    L(0, 0.285, 0.86, 0.01, 1.5, 'glass_pane', { y: 0.3, ao: false });
+  },
+  // elevator cage: steel mesh walls, a lever panel
+  elevatorcage(b) { for (const z of [-1.45, 1.45]) for (let x = -1.3; x <= 1.3; x += 0.2) rod(b, 'iron', [x, 0, z], [x, 3, z], 0.015, 4); b.deco(0.9, 1.35, 0.4, 0.1, 0.6, 'metal_plate', { y: 1.0 }); b.deco(0.9, 1.29, 0.04, 0.04, 0.3, 'brass', { y: 1.25 }); },
 });
 // Build a room definition into runtime data
 function buildRoom(id) {
@@ -3283,7 +3489,9 @@ const Player = {
     // jump + gravity
     if (Input.pressed('jump') && this.grounded && !this.crouch) { this.vy = Math.sqrt(2 * T.gravity * T.jumpHeight); this.grounded = false; Bus.emit('noise', { x: this.pos[0], z: this.pos[2], r: T.jumpNoise, kind: 'jump' }); }
     let nx = this.pos[0] + this.vel[0] * dt, nz = this.pos[2] + this.vel[1] * dt;
-    const p = Collide.move(room, nx, nz, T.radius, this.pos[1], this.height());
+    if (this.grounded) this.jumpBase = this.pos[1];
+    const clearY = this.grounded ? this.pos[1] + T.stepUp : Math.min(this.pos[1] + T.stepUp, (this.jumpBase ?? this.pos[1]) + T.hopClear);
+    const p = Collide.move(room, nx, nz, T.radius, this.pos[1], this.height(), clearY);
     for (const e of room.enemies || []) { if (!e.alive || e.lying || e.state === 'grab') continue; const ex = p[0] - e.pos[0], ez = p[1] - e.pos[2], d = Math.hypot(ex, ez), m = T.radius + e.def.radius - 0.05; if (d < m && d > 1e-4) { p[0] = e.pos[0] + ex / d * m; p[1] = e.pos[2] + ez / d * m; } }
     const realV = Math.hypot(p[0] - this.pos[0], p[1] - this.pos[2]) / dt;
     this.pos[0] = p[0]; this.pos[2] = p[1];
@@ -3434,8 +3642,18 @@ function bakeDoor(rb, d, ds) {
   const base = m4.trs(d.pos[0], d.pos[1], d.pos[2], d.rot);
   if (d.style === 'stairs' && d.free) return;
   const add = (parts, m) => { for (const t in parts) rb.add(t, parts[t], m); };
-  const voidQ = new MB(); voidQ.quad([-0.5, -0.5, 0], [0.5, -0.5, 0], [0.5, 0.5, 0], [-0.5, 0.5, 0]); rb.add('black', voidQ, m4.mul(base, m4.trs(0, d.h / 2, -0.06, 0, 0, 0, [d.w, d.h, 1])));
-  if (d.style === 'hatch') return;
+  const voidQ = new MB(); voidQ.quad([-0.5, -0.5, 0], [0.5, -0.5, 0], [0.5, 0.5, 0], [-0.5, 0.5, 0]);
+  if (d.style === 'hatch' && d.free) {
+    // trapdoor in the floor: dark frame, riveted plate lying flat, a ring handle
+    const fr = new MB(); fr.box(0, 0, 0, d.w + 0.2, 0.05, d.w + 0.2); rb.add('iron', fr, base);
+    const pl = new MB(); pl.box(0, 0.05, 0, d.w, 0.03, d.w); rb.add('metal_plate', pl, base);
+    const ring = new MB(); withT(ring, m4.rotX(PI / 2), q => Prim.cyl(q, 6, 0.07, 0.07, 0.02)); rb.add('brass', ring, m4.mul(base, m4.translate(0, 0.09, 0.35)));
+    // until the bed is flooded, roots from the planter clamp the hatch shut
+    if (d.lock && typeof d.lock === 'object' && !lockOpen(d.lock)) for (let k = 0; k < 6; k++) { const r = new MB(); Prim.cyl(r, 4, 0.05, 0.025, 1.4); rb.add('root_bark', r, m4.mul(base, m4.mul(m4.translate(-0.5 + k * 0.2, 0.08, 0.8), m4.mul(m4.rotY((k - 2.5) * 0.12), m4.rotX(-1.45))))); }
+    return;
+  }
+  rb.add('black', voidQ, m4.mul(base, m4.trs(0, d.h / 2, -0.06, 0, 0, 0, [d.w, d.h, 1])));
+  if (d.style === 'hatch') { add(DoorMeshes.raw('frame', d.w, d.h), m4.mul(base, m4.translate(-d.w / 2, 0, 0))); add(DoorMeshes.raw('hatch', d.w, d.h), m4.mul(base, m4.translate(-d.w / 2, 0, 0.02))); const wheel = new MB(); withT(wheel, m4.rotX(PI / 2), q => Prim.cyl(q, 8, 0.15, 0.15, 0.03)); rb.add('brass', wheel, m4.mul(base, m4.translate(0, d.h / 2, 0.1))); return; }
   add(DoorMeshes.raw('frame', d.w, d.h), m4.mul(base, m4.translate(-d.w / 2, 0, 0)));
   if (DOOR_STYLE[d.style].open) return;
   const ajar = ds.opened ? deg(TUNING.door.ajarDeg) : 0;
@@ -3728,7 +3946,8 @@ const Lights = (() => {
     // lightning comes in through each window's shape
     if (fl > 0 && World.room && !World.room.outdoor) for (const w of (World.room.windows || []).slice(0, 2)) { const n = SIDE_N[w.side] || [0, 1]; L.unshift({ pos: [w.pos[0] + n[0] * 1.2, w.pos[1], w.pos[2] + n[1] * 1.2], color: v3.scale(TUNING.lightning.color, fl * 1.6), radius: 7 }); }
     R.setLights(L, v3.scale(ambient, k), focus);
-    R.setDirLight(lightning.dir, v3.scale(TUNING.lightning.color, fl * (hasWindows ? 1 : 0)));
+    const outdoor = World.room && World.room.outdoor;
+    R.setDirLight(outdoor && fl < 0.05 ? TUNING.moon.dir : lightning.dir, outdoor && fl < 0.05 ? TUNING.moon.color : v3.scale(TUNING.lightning.color, fl * (hasWindows ? 1 : 0)));
     return fl;
   }
   return { setRoom, update, trigger, flash, gather, apply, extra, get room() { return room; }, get ambient() { return ambient; }, lightning };
@@ -3808,18 +4027,24 @@ function raySphere(o, d, c, r) { const oc = v3.sub(o, c), b = v3.dot(oc, d), cc 
 function pickInteract(room) {
   if (!room.interact) return null;
   const { o, d } = eyeRay(); const wall = rayRoom(room, o, d, TUNING.interact.range + 0.5).t;
-  let best = null, bt = Math.min(TUNING.interact.range, wall + 0.3);
+  const maxT = Math.min(TUNING.interact.range, wall + 0.3);
+  // pickups win over anything else under the dot (a key lying on a body must be takeable); otherwise the nearest thing wins
+  let item = null, it_t = maxT, best = null, bt = maxT;
   for (const it of room.interact) {
     if (it.enabled && !it.enabled()) continue;
     if (it.low && !Player.crouch) continue;
-    const t = it.aabb ? rayAABB(o, d, it.aabb.min, it.aabb.max) : raySphere(o, d, it.pos, it.r);
-    if (t >= 0 && t < bt) { bt = t; best = it; }
+    let t = it.aabb ? rayAABB(o, d, it.aabb.min, it.aabb.max) : raySphere(o, d, it.pos, it.r);
+    if (it.kind === 'item' && t < 0) { const v = v3.sub(it.pos, o), along = v3.dot(v, d); if (along > 0 && v3.len(v3.sub(v, v3.scale(d, along))) < TUNING.interact.itemAssist) t = along; }
+    if (t < 0) continue;
+    if (it.kind === 'item') { if (t < it_t) { it_t = t; item = it; } }
+    else if (t < bt) { bt = t; best = it; }
   }
+  if (item) return item;
   for (const g of Gibs.list) { if (g.kind !== 'branch') continue; const t = raySphere(o, d, g.pos, 0.22); if (t >= 0 && t < bt) { bt = t; best = { kind: 'gib', use: () => { const n = G.flags.gibEx = (G.flags.gibEx || 0) + 1; say(TEXT.examine.gib[Math.min(n - 1, TEXT.examine.gib.length - 1)]); } }; } }
   for (const e of room.enemies || []) {
     if (e.alive && e.state !== 'dormant' && !e.def.static) continue;
     if (!e.mats.length) e.tickMats();
-    const c = e.partPos(e.rig.def.idx.torso), t = raySphere(o, d, [c[0], Math.max(c[1], 0.25), c[2]], 0.55);
+    const c = e.partPos(e.rig.def.idx.torso), t = raySphere(o, d, [c[0], Math.max(c[1], 0.25), c[2]], 0.5);
     if (t >= 0 && t < bt) { bt = t; best = { kind: 'corpse', use: () => e.state === 'dormant' ? startGrab(e, true) : corpseInteract(room, e) }; }
   }
   return best;
@@ -4824,7 +5049,7 @@ States.cutscene = ({ id, onDone }) => {
       if (s) for (const kind in s.actors) { const A = s.actors[kind]; if (A.until !== undefined && t > A.until) continue; Actors.draw(kind, lp(A.at), A.yaw, A.clip, total, A); }
       if (s && s.fx === 'hatFly') { const p = [2.5 + t * 1.2, 1.9 + t * 0.9, 3.6 - t * 2]; R.draw(Meshes.get('cube'), m4.trs(p[0], p[1], p[2], t * 5, t * 3, 0, [0.34, 0.08, 0.34]), Tex.get('ines'), {}); }
       Particles.draw(); SpriteBatch.flush();
-      R.post.letterbox = 1 - (ending ? blend : 0);
+      R.post.letterbox = 1 - (ending ? blend : 0); R.post.fade = Math.max(0, 1 - total / 0.5);
       if (s && !ending && TEXT.cut[s.sub]) { const lines = UI.wrap(TEXT.cut[s.sub], 38); if (SETTINGS.subSize === 'large') UI.rect(0, 210, 320, 24, 'black', 0.85); lines.slice(0, 2).forEach((l, i) => UI.text(l, 160, 214 + i * 10, 'bone', { align: 'center' })); }
       if (!ending && total > 0.8) UI.text(TEXT.cut.skip, 316, 4, 'bone3', { align: 'right' });
     },
@@ -5532,7 +5757,7 @@ States.pzKeypad = (st) => {
 States.intro = () => {
   let t = 0; const lines = TEXT.intro.flatMap(p => [...UI.wrap(p, 34), '']);
   return {
-    update(dt) { t += dt; if (Input.pressed('ok') || Input.pressed('pause') || Input.pressed('interact') || t > lines.length * 1.1 + 6) { Stack.pop(); G.flags.newGameIntro = true; World.load('front_gate'); } },
+    update(dt) { t += dt; this.hold = (Input.held('ok') || Input.held('pause') || Input.held('interact')) ? (this.hold || 0) + dt : 0; if (this.hold > 1 || t > lines.length * 1.1 + 6) { Stack.pop(); G.flags.newGameIntro = true; World.load('front_gate'); } },
     render() { R.beginScene([0, 0, 0]); const y0 = 250 - t * 11; lines.forEach((l, i) => { const y = y0 + i * 12; if (y > -10 && y < 245) UI.text(l, 160, y, 'bone2', { align: 'center' }); }); UI.text(TEXT.cut.skip, 316, 228, 'bone3', { align: 'right' }); },
   };
 };
@@ -5656,9 +5881,10 @@ States.pause = () => {
   let sel = 0; const items = ['resume', 'options', 'quit'];
   return {
     overlay: true, wantsLock: false,
-    enter() { Audio.musicMuffle(true); Input.exitLock(); },
+    enter() { Audio.musicMuffle(true); },
     exit() { Audio.musicMuffle(false); },
     update() {
+      if (Input.pressed('pause')) { Stack.pop(); Input.requestLock(); Bus.emit('sound', { id: 'cancel' }); return; }
       if (Input.pressed('up')) { sel = (sel + 2) % 3; Bus.emit('sound', { id: 'blip' }); } if (Input.pressed('down')) { sel = (sel + 1) % 3; Bus.emit('sound', { id: 'blip' }); }
       if (Input.pressed('ok') || Input.pressed('interact')) {
         const k = items[sel]; Bus.emit('sound', { id: 'confirm' });
@@ -6188,7 +6414,7 @@ const Debug = (() => {
   const fxKeys = ['jitter', 'heavyJitter', 'affine', 'dither', 'gouraud', 'fog', 'crt', 'uvRound'];
   function init() {
     if (!on) return;
-    window.G = G; window.R = R; window.FreeCam = FreeCam; window.Lights = Lights; window.Player = Player; window.World = World; window.Input = Input; window.Inv = Inv; window.ITEMS = ITEMS; window.ROOMS = ROOMS; window.Combat = Combat; window.Save = Save; window.Gibs = Gibs; window.Audio = Audio; window.Music = Music; window.Debug = { solve: solveCheck }; window.setFlag = setFlag; window.RoomScripts = RoomScripts; window.Saves = Saves; window.newGameState = newGameState; window.useSpot = useSpot; window.completeSpot = completeSpot; window.tryDoor = tryDoor; window.killEnemy = killEnemy; window.die = die; window.Bus = Bus; window.offerPickup = offerPickup; window.typewriterUse = typewriterUse; window.SETTINGS_ = SETTINGS; window.playCutscene = playCutscene; window.startEscape = startEscape; window.Boss = Boss; window.ENEMIES = ENEMIES; window.Enemy = Enemy; window.gardenerOpenWindow = gardenerOpenWindow; window.hurtPlayer = hurtPlayer; window.Particles = Particles; window.Tex = Tex; window.Stack = Stack; window.TUNING = TUNING; window.SETTINGS = SETTINGS;
+    window.G = G; window.R = R; window.FreeCam = FreeCam; window.Lights = Lights; window.Player = Player; window.World = World; window.Input = Input; window.Inv = Inv; window.ITEMS = ITEMS; window.ROOMS = ROOMS; window.Combat = Combat; window.Save = Save; window.Gibs = Gibs; window.Audio = Audio; window.Music = Music; window.Debug = { solve: solveCheck }; window.setFlag = setFlag; window.RoomScripts = RoomScripts; window.Saves = Saves; window.newGameState = newGameState; window.useSpot = useSpot; window.completeSpot = completeSpot; window.tryDoor = tryDoor; window.killEnemy = killEnemy; window.pickInteract = pickInteract; window.Collide = Collide; window.die = die; window.Bus = Bus; window.offerPickup = offerPickup; window.typewriterUse = typewriterUse; window.SETTINGS_ = SETTINGS; window.playCutscene = playCutscene; window.startEscape = startEscape; window.Boss = Boss; window.ENEMIES = ENEMIES; window.Enemy = Enemy; window.gardenerOpenWindow = gardenerOpenWindow; window.hurtPlayer = hurtPlayer; window.Particles = Particles; window.Tex = Tex; window.Stack = Stack; window.TUNING = TUNING; window.SETTINGS = SETTINGS;
     Input.onPress(code => {
       if (code === 'F6') fxPanel = !fxPanel;
       if (code === 'F3') G.debug.f3 = !G.debug.f3;
@@ -6334,7 +6560,7 @@ function solveCheck() {
     G.realTime += dt;
     acc += dt; let steps = 0;
     while (acc >= CONFIG.DT && steps < CONFIG.MAX_STEPS) {
-      Input.tick(); Stack.update(CONFIG.DT); G.time += CONFIG.DT; G.tick++; Debug.tick(); acc -= CONFIG.DT; steps++;
+      Input.tick(); try { Stack.update(CONFIG.DT); } catch (e) { if (!G.debug.updateErr) { G.debug.updateErr = true; console.error('update error', e); } } G.time += CONFIG.DT; G.tick++; Debug.tick(); acc -= CONFIG.DT; steps++;
     }
     if (steps >= CONFIG.MAX_STEPS) acc = 0;
     const minGap = 1000 / (SETTINGS.fps || 60) - 2;
@@ -6343,7 +6569,7 @@ function solveCheck() {
     const alpha = acc / CONFIG.DT;
     Stack.frame(Math.min(fdt, 0.1));
     R.beginFrame(); UI.clear(); R.beginScene([0, 0, 0]);
-    Stack.render(alpha);
+    try { Stack.render(alpha); } catch (e) { if (!G.debug.renderErr) { G.debug.renderErr = true; console.error('render error', e); } }
     Debug.frame(Math.min(fdt, 1)); Debug.render();
     R.endFrame(UI.canvas, G.realTime);
     G.debug.cpuMs = lerp(G.debug.cpuMs || 0, performance.now() - cpu0, 0.1);
